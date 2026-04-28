@@ -47,10 +47,33 @@
     -webkit-backdrop-filter: blur(10px);
     border: 1px solid var(--panel-border);
     border-radius: 10px; padding: 10px 12px;
-    max-width: 320px; z-index: 10; font-size: 12px;
+    max-width: 340px; z-index: 10; font-size: 12px;
   }
   #info .ref { color: var(--accent); font-weight: 600; }
   #info .small { color: var(--muted); font-size: 11px; margin-top: 4px; }
+  #info .topbar { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+  #info .back-btn {
+    background: rgba(255,255,255,0.06); border: 1px solid var(--panel-border);
+    color: var(--text); border-radius: 5px; cursor: pointer;
+    padding: 1px 7px; font: inherit; font-size: 13px; line-height: 1.1;
+  }
+  #info .back-btn:disabled { opacity: 0.3; cursor: default; }
+  #verseText {
+    position: fixed; right: 12px; top: 12px;
+    background: var(--panel); backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border: 1px solid var(--panel-border);
+    border-radius: 10px; padding: 12px 14px;
+    width: 360px; max-height: 50vh; overflow-y: auto;
+    z-index: 10; font-size: 13px; line-height: 1.5;
+    display: none;
+  }
+  #verseText .vt-ref { color: var(--accent); font-weight: 600; font-size: 13px; margin-bottom: 4px; }
+  #verseText .vt-tag { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: 6px; }
+  #verseText .vt-body { color: var(--text); font-style: italic; }
+  #verseText .vt-trans { color: var(--muted); font-size: 10px; margin-top: 8px; border-top: 1px solid var(--panel-border); padding-top: 6px; }
+  #verseText .vt-block + .vt-block { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--panel-border); }
+  #verseText .vt-loading { color: var(--muted); font-style: italic; }
   #tip {
     position: fixed; pointer-events: none; z-index: 20;
     background: rgba(8, 12, 18, 0.94); padding: 4px 8px;
@@ -136,6 +159,7 @@
   </div>
 </div>
 <div id="info" style="display:none"></div>
+<div id="verseText"></div>
 <div id="tip"></div>
 
 <script type="importmap">

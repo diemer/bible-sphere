@@ -693,6 +693,128 @@ function parseVerseClient(token, books, abbrMap) {
     adjCursor[t]++;
   }
 
+  // ---- Selection state (declared early so navigateTo can use them) ----
+  let selectedIdx = -1;
+  let hoverIdx = -1;
+  let hoverEdge = -1;
+
+  // ---- Verse-text fetching (World English Bible via bible-api.com) ----
+  const textCache = new Map();
+  function escapeHtml(s) {
+    return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+  async function fetchVerseText(name, chapter, verse) {
+    const key = `${name} ${chapter}:${verse}`;
+    if (textCache.has(key)) return textCache.get(key);
+    const url = `https://bible-api.com/${encodeURIComponent(key)}?translation=web`;
+    try {
+      const r = await fetch(url);
+      if (!r.ok) throw new Error(r.status);
+      const j = await r.json();
+      textCache.set(key, j);
+      return j;
+    } catch (e) {
+      textCache.set(key, null);
+      return null;
+    }
+  }
+  function renderVerseBlock(name, chapter, verse, tag, dataPromise) {
+    const ref = `${name} ${chapter}:${verse}`;
+    const id = `vb_${Math.random().toString(36).slice(2, 8)}`;
+    const html = `
+      <div class="vt-block" id="${id}">
+        ${tag ? `<div class="vt-tag">${tag}</div>` : ''}
+        <div class="vt-ref">${ref}</div>
+        <div class="vt-body vt-loading">Loading…</div>
+      </div>
+    `;
+    dataPromise.then(j => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      const body = el.querySelector('.vt-body');
+      body.classList.remove('vt-loading');
+      if (j && j.text) {
+        body.textContent = j.text.trim().replace(/\s+/g, ' ');
+      } else {
+        body.textContent = '(verse text unavailable)';
+      }
+    });
+    return html;
+  }
+  function showVerseText(state) {
+    const panel = $('verseText');
+    if (!state) { panel.style.display = 'none'; return; }
+    let blocks = '';
+    if (state.kind === 'verse') {
+      const r = globalToRef(state.idx, books);
+      blocks = renderVerseBlock(r.name, r.chapter, r.verse, null, fetchVerseText(r.name, r.chapter, r.verse));
+    } else if (state.kind === 'prophecy') {
+      const e = prophecies[state.edgeId];
+      const f = globalToRef(e.from, books);
+      const t = globalToRef(e.to, books);
+      blocks = renderVerseBlock(f.name, f.chapter, f.verse, 'Prophecy', fetchVerseText(f.name, f.chapter, f.verse))
+             + renderVerseBlock(t.name, t.chapter, t.verse, 'Fulfillment', fetchVerseText(t.name, t.chapter, t.verse));
+    }
+    panel.innerHTML = blocks + `<div class="vt-trans">World English Bible · public domain</div>`;
+    panel.style.display = 'block';
+  }
+
+  // ---- Navigation history ----
+  const navHistory = [];
+  let currentNav = null;
+  function navigateTo(state, opts = {}) {
+    if (!opts.fromHistory && currentNav && !navStateEqual(currentNav, state)) {
+      navHistory.push(currentNav);
+      if (navHistory.length > 50) navHistory.shift();
+    }
+    currentNav = state;
+    applyNavState(state, opts);
+  }
+  function navStateEqual(a, b) {
+    if (a.kind !== b.kind) return false;
+    if (a.kind === 'verse') return a.idx === b.idx;
+    if (a.kind === 'prophecy') return a.edgeId === b.edgeId;
+    return false;
+  }
+  function navBack() {
+    if (!navHistory.length) return;
+    const prev = navHistory.pop();
+    currentNav = null; // prevent the navigateTo from pushing again
+    navigateTo(prev, { fromHistory: true, focus: true });
+  }
+  function applyNavState(state, opts) {
+    if (state.kind === 'verse') {
+      selectedIdx = state.idx;
+      pointsMat.uniforms.uHighlight.value = state.idx;
+      linesMat.uniforms.uHighlight.value = state.idx;
+      pointsMat.uniforms.uHighlightBook.value = -1;
+      linesMat.uniforms.uHighlightBook.value = -1;
+      pMat.uniforms.uHighlightBook.value = -1;
+      pEndMat.uniforms.uHighlightBook.value = -1;
+      pMat.uniforms.uHighlightEdge.value = -1;
+      pEndMat.uniforms.uHighlightEdge.value = -1;
+      bookSel.value = '-1';
+      showInfo(state.idx);
+      showVerseText({ kind: 'verse', idx: state.idx });
+      if (opts.focus) focusVerse(state.idx);
+    } else if (state.kind === 'prophecy') {
+      const e = prophecies[state.edgeId];
+      selectedIdx = e.from;
+      pointsMat.uniforms.uHighlight.value = e.from;
+      linesMat.uniforms.uHighlight.value = e.from;
+      pMat.uniforms.uHighlightEdge.value = state.edgeId;
+      pEndMat.uniforms.uHighlightEdge.value = state.edgeId;
+      pointsMat.uniforms.uHighlightBook.value = -1;
+      linesMat.uniforms.uHighlightBook.value = -1;
+      pMat.uniforms.uHighlightBook.value = -1;
+      pEndMat.uniforms.uHighlightBook.value = -1;
+      bookSel.value = '-1';
+      showProphecyInfo(state.edgeId);
+      showVerseText({ kind: 'prophecy', edgeId: state.edgeId });
+      if (opts.focus) focusVerse(e.from);
+    }
+  }
+
   function focusVerse(idx) {
     const target = new THREE.Vector3(
       positions[idx * 3], positions[idx * 3 + 1], positions[idx * 3 + 2]
@@ -712,21 +834,24 @@ function parseVerseClient(token, books, abbrMap) {
     tween();
   }
 
-  function selectVerse(idx, opts = {}) {
-    selectedIdx = idx;
-    pointsMat.uniforms.uHighlight.value = idx;
-    linesMat.uniforms.uHighlight.value = idx;
-    pointsMat.uniforms.uHighlightBook.value = -1;
-    linesMat.uniforms.uHighlightBook.value = -1;
-    pMat.uniforms.uHighlightBook.value = -1;
-    pEndMat.uniforms.uHighlightBook.value = -1;
-    bookSel.value = '-1';
-    showInfo(idx);
-    if (opts.focus) focusVerse(idx);
+  function backBarHTML() {
+    if (navHistory.length === 0) return '';
+    const prev = navHistory[navHistory.length - 1];
+    let label = '';
+    if (prev.kind === 'verse') {
+      const r = globalToRef(prev.idx, books);
+      label = `${r.abbr} ${r.chapter}:${r.verse}`;
+    } else if (prev.kind === 'prophecy') {
+      label = prophecies[prev.edgeId].label;
+    }
+    return `<div class="topbar"><button class="back-btn" id="navBackBtn" title="Back to ${escapeHtml(label)}">←</button><span class="small" style="color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(label)}</span></div>`;
+  }
+  function wireBackBtn() {
+    const b = document.getElementById('navBackBtn');
+    if (b) b.addEventListener('click', navBack);
   }
 
-  // Expansion state per-call: when user clicks "+ N more", we re-render with
-  // showAll=true.
+  // Verse info panel — shows cross-reference list. Re-renders for "+more" toggle.
   function showInfo(globalIdx, showAll = false) {
     const info = $('info');
     if (globalIdx < 0) { info.style.display = 'none'; return; }
@@ -746,6 +871,7 @@ function parseVerseClient(token, books, abbrMap) {
           ? `<div class="small less-link" style="margin-top:4px; cursor:pointer; color:var(--accent);">collapse</div>`
           : '');
     info.innerHTML = `
+      ${backBarHTML()}
       <div class="ref">${r.name} ${r.chapter}:${r.verse}</div>
       <div class="small">${refsArr.length} cross-references</div>
       <div style="margin-top:6px; max-height:50vh; overflow-y:auto;">${items}</div>
@@ -754,11 +880,11 @@ function parseVerseClient(token, books, abbrMap) {
     info.style.maxHeight = showAll ? '80vh' : '';
     info.style.overflow = '';
     info.style.display = 'block';
-    // Wire interactions.
+    wireBackBtn();
     info.querySelectorAll('.xref').forEach(el => {
       el.addEventListener('click', () => {
         const idx = parseInt(el.getAttribute('data-idx'), 10);
-        selectVerse(idx, { focus: true });
+        navigateTo({ kind: 'verse', idx }, { focus: true });
       });
       el.addEventListener('mouseenter', () => { el.style.background = 'rgba(108,214,255,0.08)'; });
       el.addEventListener('mouseleave', () => { el.style.background = ''; });
@@ -767,6 +893,32 @@ function parseVerseClient(token, books, abbrMap) {
     if (moreLink) moreLink.addEventListener('click', () => showInfo(globalIdx, true));
     const lessLink = info.querySelector('.less-link');
     if (lessLink) lessLink.addEventListener('click', () => showInfo(globalIdx, false));
+  }
+
+  function showProphecyInfo(edgeId) {
+    const e = prophecies[edgeId];
+    const fr = globalToRef(e.from, books);
+    const tr = globalToRef(e.to, books);
+    const info = $('info');
+    info.innerHTML = `
+      ${backBarHTML()}
+      <div class="ref">${e.label}</div>
+      <div class="small" style="text-transform:capitalize">${e.cat} prophecy</div>
+      <div style="margin-top:6px">
+        <div class="xref" data-idx="${e.from}" style="cursor:pointer; padding:2px 0;"><span style="color:var(--accent)">${fr.name} ${fr.chapter}:${fr.verse}</span> <span class="small" style="margin-left:6px">prophecy</span></div>
+        <div class="xref" data-idx="${e.to}" style="cursor:pointer; padding:2px 0;"><span style="color:var(--accent)">${tr.name} ${tr.chapter}:${tr.verse}</span> <span class="small" style="margin-left:6px">fulfillment</span></div>
+      </div>
+    `;
+    info.style.display = 'block';
+    wireBackBtn();
+    info.querySelectorAll('.xref').forEach(el => {
+      el.addEventListener('click', () => {
+        const idx = parseInt(el.getAttribute('data-idx'), 10);
+        navigateTo({ kind: 'verse', idx }, { focus: true });
+      });
+      el.addEventListener('mouseenter', () => { el.style.background = 'rgba(108,214,255,0.08)'; });
+      el.addEventListener('mouseleave', () => { el.style.background = ''; });
+    });
   }
 
   // Picking: convert mouse pos to ray, then find nearest verse point.
@@ -794,10 +946,6 @@ function parseVerseClient(token, books, abbrMap) {
     if (hits.length) return { kind: 'verse', verseIdx: hits[0].index };
     return null;
   }
-
-  let hoverIdx = -1;
-  let hoverEdge = -1;
-  let selectedIdx = -1;
 
   renderer.domElement.addEventListener('pointermove', (ev) => {
     const r = pick(ev);
@@ -837,40 +985,27 @@ function parseVerseClient(token, books, abbrMap) {
     const r = pick(ev);
     if (!r) return;
     if (r.kind === 'verse') {
-      selectVerse(r.verseIdx);
+      navigateTo({ kind: 'verse', idx: r.verseIdx });
     } else if (r.kind === 'prophecy') {
-      const e = prophecies[r.edgeId];
-      // Pick the "from" verse and show its info, but keep the prophecy edge highlighted.
-      selectedIdx = e.from;
-      pointsMat.uniforms.uHighlight.value = selectedIdx;
-      linesMat.uniforms.uHighlight.value = selectedIdx;
-      pMat.uniforms.uHighlightEdge.value = r.edgeId;
-      pEndMat.uniforms.uHighlightEdge.value = r.edgeId;
-      const fr = globalToRef(e.from, books);
-      const tr = globalToRef(e.to, books);
-      const info = $('info');
-      info.innerHTML = `
-        <div class="ref">${e.label}</div>
-        <div class="small" style="text-transform:capitalize">${e.cat} prophecy</div>
-        <div style="margin-top:6px">
-          <div><span style="color:var(--accent)">${fr.name} ${fr.chapter}:${fr.verse}</span> <span class="small">prophecy</span></div>
-          <div><span style="color:var(--accent)">${tr.name} ${tr.chapter}:${tr.verse}</span> <span class="small">fulfillment</span></div>
-        </div>
-      `;
-      info.style.display = 'block';
+      navigateTo({ kind: 'prophecy', edgeId: r.edgeId });
     }
   });
 
   $('clearSel').addEventListener('click', () => {
     selectedIdx = -1;
+    currentNav = null;
+    navHistory.length = 0;
     pointsMat.uniforms.uHighlight.value = -1;
     linesMat.uniforms.uHighlight.value = -1;
     pointsMat.uniforms.uHighlightBook.value = -1;
     linesMat.uniforms.uHighlightBook.value = -1;
     pMat.uniforms.uHighlightEdge.value = -1;
     pEndMat.uniforms.uHighlightEdge.value = -1;
+    pMat.uniforms.uHighlightBook.value = -1;
+    pEndMat.uniforms.uHighlightBook.value = -1;
     bookSel.value = '-1';
     showInfo(-1);
+    showVerseText(null);
   });
 
   // Prophetic-mode hookup.
@@ -956,7 +1091,7 @@ function parseVerseClient(token, books, abbrMap) {
       setTimeout(() => { e.target.style.borderColor = ''; }, 600);
       return;
     }
-    selectVerse(idx, { focus: true });
+    navigateTo({ kind: 'verse', idx }, { focus: true });
   });
 
   // Resize.
