@@ -345,9 +345,10 @@ function parseVerseClient(token, books, abbrMap) {
 
   const linesMat = new THREE.ShaderMaterial({
     uniforms: {
-      uMinVotes: { value: 10.0 },
+      uMinVotes: { value: 70.0 },
       uMaxVotes: { value: maxVote },
       uOpacity:  { value: 0.35 },
+      uEnabled:  { value: 1.0 },
       uHighlight: { value: -1.0 },
       uHighlightBook: { value: -1.0 },
       uBookColors: { value: bookColorArr },
@@ -362,6 +363,7 @@ function parseVerseClient(token, books, abbrMap) {
       uniform float uMinVotes;
       uniform float uMaxVotes;
       uniform float uOpacity;
+      uniform float uEnabled;
       uniform float uHighlight;
       uniform float uHighlightBook;
       uniform float uBookColors[${books.length * 3}];
@@ -397,7 +399,7 @@ function parseVerseClient(token, books, abbrMap) {
           }
         }
         if (!show) a = 0.0;
-        vAlpha = a;
+        vAlpha = a * uEnabled;
 
         // Color: blend the two endpoint book colors for a gradient feel,
         // but each vertex gets its own endpoint color (interpolated by
@@ -448,6 +450,8 @@ function parseVerseClient(token, books, abbrMap) {
   const pCol = new Float32Array(pCount * PSEG * 6);
   const pCatId = new Float32Array(pCount * PSEG * 2);
   const pEdgeId = new Float32Array(pCount * PSEG * 2);
+  const pBookA = new Float32Array(pCount * PSEG * 2);
+  const pBookB = new Float32Array(pCount * PSEG * 2);
 
   // For per-edge picking and label lookup.
   const propEdges = []; // [{ from, to, label, cat, color }]
@@ -495,6 +499,8 @@ function parseVerseClient(token, books, abbrMap) {
       pCol[segIdx * 6 + 5] = col[2] * dim;
       pCatId[segIdx * 2] = pCatId[segIdx * 2 + 1] = catIdx;
       pEdgeId[segIdx * 2] = pEdgeId[segIdx * 2 + 1] = i;
+      pBookA[segIdx * 2] = pBookA[segIdx * 2 + 1] = pointBookIds[pr.from];
+      pBookB[segIdx * 2] = pBookB[segIdx * 2 + 1] = pointBookIds[pr.to];
       prev = p;
     }
   }
@@ -504,6 +510,8 @@ function parseVerseClient(token, books, abbrMap) {
   pGeom.setAttribute('color', new THREE.BufferAttribute(pCol, 3));
   pGeom.setAttribute('aCat', new THREE.BufferAttribute(pCatId, 1));
   pGeom.setAttribute('aEdge', new THREE.BufferAttribute(pEdgeId, 1));
+  pGeom.setAttribute('aBookA', new THREE.BufferAttribute(pBookA, 1));
+  pGeom.setAttribute('aBookB', new THREE.BufferAttribute(pBookB, 1));
 
   const pMat = new THREE.ShaderMaterial({
     uniforms: {
@@ -511,27 +519,36 @@ function parseVerseClient(token, books, abbrMap) {
       uCatFilter: { value: -1.0 },     // -1 = all
       uEnabled: { value: 1.0 },        // 1 visible, 0 hidden
       uHighlightEdge: { value: -1.0 }, // hovered/clicked edge id
+      uHighlightBook: { value: -1.0 }, // book id, -1 = none
     },
     vertexShader: `
       attribute vec3 color;
       attribute float aCat;
       attribute float aEdge;
+      attribute float aBookA;
+      attribute float aBookB;
       varying vec3 vColor;
       varying float vAlpha;
       uniform float uOpacity;
       uniform float uCatFilter;
       uniform float uEnabled;
       uniform float uHighlightEdge;
+      uniform float uHighlightBook;
       void main() {
         float visible = uEnabled;
         if (uCatFilter >= 0.0 && abs(aCat - uCatFilter) > 0.5) visible = 0.0;
         float a = uOpacity * visible;
-        if (uHighlightEdge >= 0.0) {
-          if (abs(aEdge - uHighlightEdge) < 0.5) {
+        bool hasEdge = uHighlightEdge >= 0.0;
+        bool hasBook = uHighlightBook >= 0.0;
+        bool isHL = false;
+        if (hasEdge && abs(aEdge - uHighlightEdge) < 0.5) isHL = true;
+        if (hasBook && (abs(aBookA - uHighlightBook) < 0.5 || abs(aBookB - uHighlightBook) < 0.5)) isHL = true;
+        if (hasEdge || hasBook) {
+          if (isHL) {
             a = min(1.0, a * 1.4 + 0.15);
             vColor = mix(color, vec3(1.0), 0.35);
           } else {
-            a *= 0.25;
+            a *= 0.18;
             vColor = color;
           }
         } else {
@@ -562,6 +579,7 @@ function parseVerseClient(token, books, abbrMap) {
   const pEndCol = new Float32Array(pCount * 2 * 3);
   const pEndCat = new Float32Array(pCount * 2);
   const pEndEdge = new Float32Array(pCount * 2);
+  const pEndBook = new Float32Array(pCount * 2); // book of THIS endpoint
   for (let i = 0; i < pCount; i++) {
     const pr = prophecies[i];
     const col = PCATCOLORS[pr.cat] || PCATCOLORS.messianic;
@@ -576,36 +594,46 @@ function parseVerseClient(token, books, abbrMap) {
       pEndCol[o + 2] = col[2];
       pEndCat[i * 2 + k] = catIdx;
       pEndEdge[i * 2 + k] = i;
+      pEndBook[i * 2 + k] = pointBookIds[idx];
     }
   }
   pEndGeom.setAttribute('position', new THREE.BufferAttribute(pEndPos, 3));
   pEndGeom.setAttribute('color', new THREE.BufferAttribute(pEndCol, 3));
   pEndGeom.setAttribute('aCat', new THREE.BufferAttribute(pEndCat, 1));
   pEndGeom.setAttribute('aEdge', new THREE.BufferAttribute(pEndEdge, 1));
+  pEndGeom.setAttribute('aBook', new THREE.BufferAttribute(pEndBook, 1));
   const pEndMat = new THREE.ShaderMaterial({
     uniforms: {
       uPointSize: { value: 5.5 * renderer.getPixelRatio() },
       uCatFilter: { value: -1.0 },
       uEnabled: { value: 1.0 },
       uHighlightEdge: { value: -1.0 },
+      uHighlightBook: { value: -1.0 },
     },
     vertexShader: `
       attribute vec3 color;
       attribute float aCat;
       attribute float aEdge;
+      attribute float aBook;
       varying vec3 vColor;
       varying float vA;
       uniform float uPointSize;
       uniform float uCatFilter;
       uniform float uEnabled;
       uniform float uHighlightEdge;
+      uniform float uHighlightBook;
       void main() {
         float visible = uEnabled;
         if (uCatFilter >= 0.0 && abs(aCat - uCatFilter) > 0.5) visible = 0.0;
         float boost = 1.0;
-        if (uHighlightEdge >= 0.0) {
-          if (abs(aEdge - uHighlightEdge) < 0.5) boost = 1.8;
-          else visible *= 0.4;
+        bool hasEdge = uHighlightEdge >= 0.0;
+        bool hasBook = uHighlightBook >= 0.0;
+        bool isHL = false;
+        if (hasEdge && abs(aEdge - uHighlightEdge) < 0.5) isHL = true;
+        if (hasBook && abs(aBook - uHighlightBook) < 0.5) isHL = true;
+        if (hasEdge || hasBook) {
+          if (isHL) boost = 1.8;
+          else visible *= 0.35;
         }
         vColor = color;
         vA = visible;
@@ -665,7 +693,41 @@ function parseVerseClient(token, books, abbrMap) {
     adjCursor[t]++;
   }
 
-  function showInfo(globalIdx) {
+  function focusVerse(idx) {
+    const target = new THREE.Vector3(
+      positions[idx * 3], positions[idx * 3 + 1], positions[idx * 3 + 2]
+    );
+    const dist = camera.position.length();
+    const camTarget = target.clone().setLength(Math.max(dist, 2.0));
+    const startPos = camera.position.clone();
+    const startTime = performance.now();
+    const dur = 700;
+    function tween() {
+      const tt = Math.min(1, (performance.now() - startTime) / dur);
+      const k = 1 - Math.pow(1 - tt, 3);
+      camera.position.lerpVectors(startPos, camTarget, k);
+      controls.target.lerpVectors(controls.target, new THREE.Vector3(0,0,0), k * 0.3);
+      if (tt < 1) requestAnimationFrame(tween);
+    }
+    tween();
+  }
+
+  function selectVerse(idx, opts = {}) {
+    selectedIdx = idx;
+    pointsMat.uniforms.uHighlight.value = idx;
+    linesMat.uniforms.uHighlight.value = idx;
+    pointsMat.uniforms.uHighlightBook.value = -1;
+    linesMat.uniforms.uHighlightBook.value = -1;
+    pMat.uniforms.uHighlightBook.value = -1;
+    pEndMat.uniforms.uHighlightBook.value = -1;
+    bookSel.value = '-1';
+    showInfo(idx);
+    if (opts.focus) focusVerse(idx);
+  }
+
+  // Expansion state per-call: when user clicks "+ N more", we re-render with
+  // showAll=true.
+  function showInfo(globalIdx, showAll = false) {
     const info = $('info');
     if (globalIdx < 0) { info.style.display = 'none'; return; }
     const r = globalToRef(globalIdx, books);
@@ -673,17 +735,38 @@ function parseVerseClient(token, books, abbrMap) {
     const refsArr = [];
     for (let i = start; i < end; i++) refsArr.push([adjVerse[i], adjVotes[i]]);
     refsArr.sort((a, b) => b[1] - a[1]);
-    const top = refsArr.slice(0, 8).map(([idx, v]) => {
+    const limit = showAll ? refsArr.length : 8;
+    const items = refsArr.slice(0, limit).map(([idx, v]) => {
       const rr = globalToRef(idx, books);
-      return `<div><span style="color:var(--accent)">${rr.abbr} ${rr.chapter}:${rr.verse}</span> <span class="small" style="margin-left:6px">${v}</span></div>`;
+      return `<div class="xref" data-idx="${idx}" style="cursor:pointer; padding:1px 0;"><span style="color:var(--accent)">${rr.abbr} ${rr.chapter}:${rr.verse}</span> <span class="small" style="margin-left:6px">${v}</span></div>`;
     }).join('');
+    const more = (!showAll && refsArr.length > 8)
+      ? `<div class="small more-link" style="margin-top:4px; cursor:pointer; color:var(--accent);">+ ${refsArr.length - 8} more…</div>`
+      : (showAll && refsArr.length > 8
+          ? `<div class="small less-link" style="margin-top:4px; cursor:pointer; color:var(--accent);">collapse</div>`
+          : '');
     info.innerHTML = `
       <div class="ref">${r.name} ${r.chapter}:${r.verse}</div>
       <div class="small">${refsArr.length} cross-references</div>
-      <div style="margin-top:6px">${top}</div>
-      ${refsArr.length > 8 ? `<div class="small" style="margin-top:4px">+ ${refsArr.length - 8} more…</div>` : ''}
+      <div style="margin-top:6px; max-height:50vh; overflow-y:auto;">${items}</div>
+      ${more}
     `;
+    info.style.maxHeight = showAll ? '80vh' : '';
+    info.style.overflow = '';
     info.style.display = 'block';
+    // Wire interactions.
+    info.querySelectorAll('.xref').forEach(el => {
+      el.addEventListener('click', () => {
+        const idx = parseInt(el.getAttribute('data-idx'), 10);
+        selectVerse(idx, { focus: true });
+      });
+      el.addEventListener('mouseenter', () => { el.style.background = 'rgba(108,214,255,0.08)'; });
+      el.addEventListener('mouseleave', () => { el.style.background = ''; });
+    });
+    const moreLink = info.querySelector('.more-link');
+    if (moreLink) moreLink.addEventListener('click', () => showInfo(globalIdx, true));
+    const lessLink = info.querySelector('.less-link');
+    if (lessLink) lessLink.addEventListener('click', () => showInfo(globalIdx, false));
   }
 
   // Picking: convert mouse pos to ray, then find nearest verse point.
@@ -754,13 +837,7 @@ function parseVerseClient(token, books, abbrMap) {
     const r = pick(ev);
     if (!r) return;
     if (r.kind === 'verse') {
-      selectedIdx = r.verseIdx;
-      pointsMat.uniforms.uHighlight.value = selectedIdx;
-      linesMat.uniforms.uHighlight.value = selectedIdx;
-      pointsMat.uniforms.uHighlightBook.value = -1;
-      linesMat.uniforms.uHighlightBook.value = -1;
-      bookSel.value = '-1';
-      showInfo(selectedIdx);
+      selectVerse(r.verseIdx);
     } else if (r.kind === 'prophecy') {
       const e = prophecies[r.edgeId];
       // Pick the "from" verse and show its info, but keep the prophecy edge highlighted.
@@ -803,24 +880,36 @@ function parseVerseClient(token, books, abbrMap) {
     const catIdx = catVal === 'all' ? -1 : PCATS.indexOf(catVal);
     pMat.uniforms.uCatFilter.value = catIdx;
     pEndMat.uniforms.uCatFilter.value = catIdx;
+    const baseOp = parseInt($('opacity').value, 10) / 100;
+    const minVotesRow = $('minVotes').closest('.row');
+    const opacityRow  = $('opacity').closest('.row');
+    const catRow = $('catRow');
     if (mode === 'all') {
-      // Hide prophecy layer entirely; restore regular line opacity.
       pMat.uniforms.uEnabled.value = 0;
       pEndMat.uniforms.uEnabled.value = 0;
-      linesMat.uniforms.uOpacity.value = parseInt($('opacity').value, 10) / 100;
-      shellMat.opacity = parseInt($('shell').value, 10) / 100;
+      linesMat.uniforms.uEnabled.value = 1;
+      linesMat.uniforms.uOpacity.value = baseOp;
+      minVotesRow.style.display = '';
+      opacityRow.style.display = '';
+      catRow.style.display = 'none';
     } else if (mode === 'prophecy') {
-      // Hide regular cross-references; show only prophecy.
       pMat.uniforms.uEnabled.value = 1;
       pEndMat.uniforms.uEnabled.value = 1;
       pMat.uniforms.uOpacity.value = 0.95;
-      linesMat.uniforms.uOpacity.value = 0.0;
-      shellMat.opacity = Math.max(0.04, parseInt($('shell').value, 10) / 100);
+      linesMat.uniforms.uEnabled.value = 0;
+      linesMat.uniforms.uOpacity.value = 0;
+      minVotesRow.style.display = 'none';
+      opacityRow.style.display = 'none';
+      catRow.style.display = '';
     } else { // both
       pMat.uniforms.uEnabled.value = 1;
       pEndMat.uniforms.uEnabled.value = 1;
       pMat.uniforms.uOpacity.value = 0.95;
-      linesMat.uniforms.uOpacity.value = (parseInt($('opacity').value, 10) / 100) * 0.4;
+      linesMat.uniforms.uEnabled.value = 1;
+      linesMat.uniforms.uOpacity.value = baseOp * 0.4;
+      minVotesRow.style.display = '';
+      opacityRow.style.display = '';
+      catRow.style.display = '';
     }
   }
   $('modeSel').addEventListener('change', applyMode);
@@ -848,9 +937,13 @@ function parseVerseClient(token, books, abbrMap) {
     const id = parseInt(e.target.value, 10);
     linesMat.uniforms.uHighlightBook.value = id;
     pointsMat.uniforms.uHighlightBook.value = id;
+    pMat.uniforms.uHighlightBook.value = id;
+    pEndMat.uniforms.uHighlightBook.value = id;
     if (id >= 0) {
       pointsMat.uniforms.uHighlight.value = -1;
       linesMat.uniforms.uHighlight.value = -1;
+      pMat.uniforms.uHighlightEdge.value = -1;
+      pEndMat.uniforms.uHighlightEdge.value = -1;
       selectedIdx = -1;
       showInfo(-1);
     }
@@ -863,29 +956,7 @@ function parseVerseClient(token, books, abbrMap) {
       setTimeout(() => { e.target.style.borderColor = ''; }, 600);
       return;
     }
-    selectedIdx = idx;
-    pointsMat.uniforms.uHighlight.value = idx;
-    linesMat.uniforms.uHighlight.value = idx;
-    pointsMat.uniforms.uHighlightBook.value = -1;
-    linesMat.uniforms.uHighlightBook.value = -1;
-    bookSel.value = '-1';
-    showInfo(idx);
-    // Aim camera at the point.
-    const target = new THREE.Vector3(
-      positions[idx * 3], positions[idx * 3 + 1], positions[idx * 3 + 2]
-    );
-    const camTarget = target.clone().multiplyScalar(2.4);
-    const startPos = camera.position.clone();
-    const startTime = performance.now();
-    const dur = 600;
-    function tween() {
-      const tt = Math.min(1, (performance.now() - startTime) / dur);
-      const k = 1 - Math.pow(1 - tt, 3);
-      camera.position.lerpVectors(startPos, camTarget, k);
-      controls.target.lerpVectors(controls.target, new THREE.Vector3(0,0,0), k * 0.3);
-      if (tt < 1) requestAnimationFrame(tween);
-    }
-    tween();
+    selectVerse(idx, { focus: true });
   });
 
   // Resize.
