@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Bible Sphere — Cross-Reference Visualization</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  :root {
+    --bg: #04060a;
+    --panel: rgba(10, 14, 22, 0.78);
+    --panel-border: rgba(120, 140, 180, 0.18);
+    --text: #d8dee8;
+    --muted: #8892a4;
+    --accent: #6cd6ff;
+  }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: var(--bg); color: var(--text);
+    font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    overflow: hidden;
+  }
+  canvas { display: block; }
+  #panel {
+    position: fixed; top: 12px; left: 12px;
+    background: var(--panel); backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border: 1px solid var(--panel-border);
+    border-radius: 10px; padding: 12px 14px;
+    width: 280px; z-index: 10;
+  }
+  #panel h1 { font-size: 14px; margin: 0 0 4px; letter-spacing: 0.04em; }
+  #panel .sub { color: var(--muted); font-size: 11px; margin-bottom: 10px; }
+  .row { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+  .row label { flex: 0 0 90px; color: var(--muted); font-size: 11px; }
+  .row input[type="range"] { flex: 1; accent-color: var(--accent); }
+  .row .val { width: 36px; text-align: right; font-variant-numeric: tabular-nums; color: var(--text); }
+  .row select, .row input[type="text"] {
+    flex: 1; background: rgba(255,255,255,0.04);
+    color: var(--text); border: 1px solid var(--panel-border);
+    padding: 4px 6px; border-radius: 6px; font: inherit;
+  }
+  .row input[type="text"]::placeholder { color: var(--muted); }
+  #stats { color: var(--muted); font-size: 11px; margin-top: 8px; }
+  #info {
+    position: fixed; right: 12px; bottom: 12px;
+    background: var(--panel); backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border: 1px solid var(--panel-border);
+    border-radius: 10px; padding: 10px 12px;
+    max-width: 320px; z-index: 10; font-size: 12px;
+  }
+  #info .ref { color: var(--accent); font-weight: 600; }
+  #info .small { color: var(--muted); font-size: 11px; margin-top: 4px; }
+  #tip {
+    position: fixed; pointer-events: none; z-index: 20;
+    background: rgba(8, 12, 18, 0.94); padding: 4px 8px;
+    border-radius: 5px; font-size: 12px; color: var(--text);
+    border: 1px solid var(--panel-border);
+    transform: translate(10px, -50%);
+    display: none; white-space: nowrap;
+  }
+  #loading {
+    position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    color: var(--muted); font-size: 14px; z-index: 100;
+    background: var(--bg);
+  }
+  .legend { font-size: 10px; color: var(--muted); margin-top: 6px; line-height: 1.6; }
+  button.btn {
+    background: rgba(108, 214, 255, 0.1); color: var(--accent);
+    border: 1px solid rgba(108, 214, 255, 0.4); border-radius: 6px;
+    padding: 4px 8px; cursor: pointer; font: inherit;
+  }
+  button.btn:hover { background: rgba(108, 214, 255, 0.2); }
+  kbd {
+    background: rgba(255,255,255,0.06); border: 1px solid var(--panel-border);
+    border-radius: 3px; padding: 0 4px; font-size: 10px;
+  }
+</style>
+</head>
+<body>
+<div id="loading">Loading cross-references…</div>
+<div id="panel">
+  <h1>Bible Sphere</h1>
+  <div class="sub">66 books · 31,107 verses · 343,820 cross-references</div>
+  <div class="row">
+    <label>Min votes</label>
+    <input id="minVotes" type="range" min="0" max="200" value="10" />
+    <span class="val" id="minVotesVal">10</span>
+  </div>
+  <div class="row">
+    <label>Line opacity</label>
+    <input id="opacity" type="range" min="0" max="100" value="35" />
+    <span class="val" id="opacityVal">.35</span>
+  </div>
+  <div class="row">
+    <label>Sphere shell</label>
+    <input id="shell" type="range" min="0" max="100" value="6" />
+    <span class="val" id="shellVal">.06</span>
+  </div>
+  <div class="row">
+    <label>Search verse</label>
+    <input id="search" type="text" placeholder="e.g. John 3:16" />
+  </div>
+  <div class="row">
+    <label>Highlight book</label>
+    <select id="bookSel"><option value="-1">— none —</option></select>
+  </div>
+  <div class="row" style="border-top: 1px solid var(--panel-border); padding-top: 8px; margin-top: 10px;">
+    <label style="flex: 0 0 auto;">View</label>
+    <select id="modeSel" style="flex: 1;">
+      <option value="all">All cross-references</option>
+      <option value="prophecy" selected>Prophecy → fulfillment only</option>
+      <option value="both">Both (prophecy highlighted)</option>
+    </select>
+  </div>
+  <div class="row" id="catRow">
+    <label>Categories</label>
+    <select id="catSel">
+      <option value="all">All categories</option>
+      <option value="messianic">Messianic</option>
+      <option value="kingdom">Kingdom</option>
+      <option value="covenant">Covenant</option>
+      <option value="judgment">Judgment</option>
+      <option value="restoration">Restoration</option>
+      <option value="eschatological">Eschatological</option>
+    </select>
+  </div>
+  <div class="row" style="justify-content: flex-end;">
+    <button class="btn" id="clearSel">Clear selection</button>
+  </div>
+  <div id="stats"></div>
+  <div class="legend">
+    <div>Drag to orbit · Scroll to zoom · Click a verse to focus</div>
+    <div>Slice width = book length · North pole = book start</div>
+    <div style="margin-top:6px"><span style="color:#ffcc55">●</span> prophetic chord · <span style="color:#6cd6ff">●</span> regular cross-reference</div>
+  </div>
+</div>
+<div id="info" style="display:none"></div>
+<div id="tip"></div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+<script type="module" src="./app.js"></script>
+</body>
+</html>
